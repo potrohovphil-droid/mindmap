@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Картосхема</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            font-family: 'Segoe UI', 'Courier New', monospace;
+            background: #f5f5f0;
+            overflow: hidden;
+            height: 100vh;
+        }
+
+        .toolbar {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: #ffffff;
+            padding: 10px 18px;
+            border-radius: 40px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            display: flex;
+            gap: 8px;
+            z-index: 1000;
+            backdrop-filter: blur(10px);
+            border: 1px solid #ddd;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        button {
+            background: #e8e8e8;
+            color: #444;
+            border: 1px solid #ccc;
+            padding: 6px 14px;
+            border-radius: 25px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            transition: all 0.2s;
+            font-family: monospace;
+            white-space: nowrap;
+        }
+
+        button:hover {
+            background: #d8d8d8;
+            transform: translateY(-1px);
+            border-color: #aaa;
+        }
+
+        button.active-tool {
+            background: #f5f5f5;
+            color: #222;
+            border-color: #999;
+        }
+
+        .add-root-btn {
+            font-size: 20px;
+            font-weight: bold;
+            padding: 6px 16px;
+        }
+
+        .import-spacer {
+            margin-right: 24px;
+        }
+
+        #svg-container {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #fafaf5;
+            cursor: grab;
+            position: relative;
+        }
+
+        #svg-container:active {
+            cursor: grabbing;
+        }
+
+        svg {
+            width: 100%;
+            height: 100%;
+            background: 
+                linear-gradient(90deg, #e8e8e0 1px, transparent 1px),
+                linear-gradient(0deg, #e8e8e0 1px, transparent 1px);
+            background-size: 30px 30px;
+        }
+
+        .node-group {
+            cursor: pointer;
+        }
+
+        .node-rect {
+            fill: #ffffff;
+            stroke: #cccccc;
+            stroke-width: 1.5px;
+            rx: 12px;
+            ry: 12px;
+            filter: drop-shadow(0 1px 3px rgba(0,0,0,0.06));
+            transition: stroke 0.2s, filter 0.2s;
+        }
+
+        .node-group.selected .node-rect {
+            stroke: #555555;
+            stroke-width: 2.5px;
+            filter: drop-shadow(0 2px 6px rgba(0,0,0,0.1));
+        }
+
+        .node-group:hover .node-rect {
+            stroke: #888888;
+            filter: drop-shadow(0 3px 8px rgba(0,0,0,0.08));
+        }
+
+        .node-text {
+            fill: #333;
+            font-size: 14px;
+            font-family: monospace;
+            text-anchor: middle;
+            dominant-baseline: middle;
+            cursor: text;
+        }
+
+        /* Общая вертикальная зона для кнопок */
+        .buttons-vertical-zone {
+            cursor: pointer;
+            opacity: 0;
+            transition: opacity 0.15s;
+        }
+
+        .node-group:hover .buttons-vertical-zone {
+            opacity: 1;
+        }
+
+        .btn-plus, .btn-minus {
+            cursor: pointer;
+        }
+
+        .btn-plus text, .btn-minus text {
+            fill: #aaaaaa;
+            font-size: 18px;
+            font-weight: normal;
+            text-anchor: middle;
+            dominant-baseline: central;
+            transition: fill 0.15s;
+            pointer-events: none;
+        }
+
+        .btn-plus:hover text, .btn-minus:hover text {
+            fill: #444444;
+        }
+
+        .link-line {
+            stroke: #bbb;
+            stroke-width: 2px;
+            fill: none;
+        }
+
+        .link-arrow {
+            fill: #bbb;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+    <div class="toolbar">
+        <button class="add-root-btn" id="add-root-btn">+</button>
+        <button id="png-btn">PNG</button>
+        <button id="jpeg-btn">JPEG</button>
+        <button id="pdf-btn">PDF</button>
+        <button id="import-btn" class="import-spacer">Импорт</button>
+        <button id="reset-btn">Сброс</button>
+    </div>
+
+    <div id="svg-container">
+        <svg id="main-svg"></svg>
+    </div>
+
+    <script>
+        // Инициализация Telegram Mini App
+        if (window.Telegram && window.Telegram.WebApp) {
+            const tg = window.Telegram.WebApp;
+            tg.ready();
+            tg.expand();
+            
+            // Адаптация под тему Telegram
+            if (tg.colorScheme === 'dark') {
+                document.body.style.background = '#1a1a1a';
+                document.getElementById('svg-container').style.background = '#1a1a1a';
+            }
+        }
+        
+        let nodes = [];
+        let selectedNodeId = null;
+        let nextId = 2;
+        
+        const svg = d3.select("#main-svg");
+        const container = document.getElementById("svg-container");
+        
+        const zoomGroup = svg.append("g").attr("id", "zoom-group");
+        const linesGroup = zoomGroup.append("g").attr("id", "lines-group");
+        const nodesGroup = zoomGroup.append("g").attr("id", "nodes-group");
+        
+        const initialNodes = [
+            { id: 1, text: "Начало", x: window.innerWidth / 2, y: window.innerHeight / 2, parentId: null }
+        ];
+        
+        const zoomBehavior = d3.zoom()
+            .scaleExtent([0.3, 3])
+            .on("zoom", (event) => {
+                zoomGroup.attr("transform", event.transform);
+            });
+        
+        svg.call(zoomBehavior);
+        
+        function getTextWidth(text) {
+            const canvas = document.createElement("canvas");
+            const context = canvas.getContext("2d");
+            context.font = "14px monospace";
+            return context.measureText(text).width;
+        }
+        
+        function getNodeSize(text) {
+            const textWidth = getTextWidth(text);
+            const width = Math.min(300, Math.max(100, textWidth + 40));
+            return { width, height: 44 };
+        }
+        
+        function updateLines() {
+            const links = [];
+            nodes.forEach(node => {
+                if (node.parentId) {
+                    const parent = nodes.find(n => n.id === node.parentId);
+                    if (parent) {
+                        links.push({ source: parent, target: node });
+                    }
+                }
+            });
+            
+            const lines = linesGroup.selectAll(".link").data(links);
+            lines.exit().remove();
+            
+            const linesEnter = lines.enter().append("g").attr("class", "link");
+            linesEnter.append("line").attr("class", "link-line");
+            linesEnter.append("polygon").attr("class", "link-arrow");
+            
+            lines.merge(linesEnter).each(function(d) {
+                const fromX = d.source.x;
+                const fromY = d.source.y;
+                const toX = d.target.x;
+                const toY = d.target.y;
+                
+                const angle = Math.atan2(toY - fromY, toX - fromX);
+                const arrowX = toX - 12 * Math.cos(angle);
+                const arrowY = toY - 12 * Math.sin(angle);
+                
+                const arrowPoints = [
+                    [arrowX, arrowY],
+                    [arrowX - 6 * Math.cos(angle - Math.PI/6), arrowY - 6 * Math.sin(angle - Math.PI/6)],
+                    [arrowX - 6 * Math.cos(angle + Math.PI/6), arrowY - 6 * Math.sin(angle + Math.PI/6)]
+                ];
+                
+                d3.select(this).select(".link-line")
+                    .attr("x1", fromX).attr("y1", fromY)
+                    .attr("x2", toX).attr("y2", toY);
+                
+                d3.select(this).select(".link-arrow")
+                    .attr("points", arrowPoints.map(p => p.join(",")).join(" "));
+            });
+        }
+        
+        function renderNodes() {
+            const groups = nodesGroup.selectAll(".node-group").data(nodes, d => d.id);
+            groups.exit().remove();
+            
+            const groupsEnter = groups.enter()
+                .append("g")
+                .attr("class", "node-group")
+                .attr("transform", d => `translate(${d.x},${d.y})`)
+                .attr("data-id", d => d.id);
+            
+            groupsEnter.append("rect")
+                .attr("class", "node-rect");
+            
+            groupsEnter.append("text")
+                .attr("class", "node-text")
+                .attr("text-anchor", "middle")
+                .attr("dominant-baseline", "middle")
+                .text(d => d.text);
+            
+            const verticalZone = groupsEnter.append("g")
+                .attr("class", "buttons-vertical-zone");
+            
+            const plusBtn = verticalZone.append("g")
+                .attr("class", "btn-plus");
+            plusBtn.append("rect")
+                .attr("width", 32)
+                .attr("height", 32)
+                .attr("x", -16)
+                .attr("y", -16)
+                .attr("fill", "transparent")
+                .attr("pointer-events", "all");
+            plusBtn.append("text")
+                .attr("text-anchor", "middle")
+                .attr("dominant-baseline", "central")
+                .text("+");
+            
+            const minusBtn = verticalZone.append("g")
+                .attr("class", "btn-minus");
+            minusBtn.append("rect")
+                .attr("width", 32)
+                .attr("height", 32)
+                .attr("x", -16)
+                .attr("y", -16)
+                .attr("fill", "transparent")
+                .attr("pointer-events", "all");
+            minusBtn.append("text")
+                .attr("text-anchor", "middle")
+                .attr("dominant-baseline", "central")
+                .text("×");
+            
+            verticalZone.append("rect")
+                .attr("class", "zone-connector")
+                .attr("width", 32)
+                .attr("height", 100)
+                .attr("x", -16)
+                .attr("y", -60)
+                .attr("fill", "transparent")
+                .attr("pointer-events", "none");
+            
+            const allGroups = groups.merge(groupsEnter);
+            
+            allGroups.each(function(d) {
+                const group = d3.select(this);
+                const { width, height } = getNodeSize(d.text);
+                
+                group.select(".node-rect")
+                    .attr("width", width)
+                    .attr("height", height)
+                    .attr("x", -width/2)
+                    .attr("y", -height/2);
+                
+                const offset = 8;
+                const zone = group.select(".buttons-vertical-zone");
+                zone.attr("transform", `translate(${width/2 + offset}, 0)`);
+                
+                zone.select(".btn-plus")
+                    .attr("transform", `translate(0, ${-height/2 - offset})`);
+                
+                zone.select(".btn-minus")
+                    .attr("transform", `translate(0, ${height/2 + offset})`);
+            });
+            
+            allGroups.on("click", function(e, d) {
+                if (e.target.closest('.btn-plus, .btn-minus')) return;
+                selectedNodeId = selectedNodeId === d.id ? null : d.id;
+                allGroups.classed("selected", n => n.id === selectedNodeId);
+            });
+            
+            allGroups.on("dblclick", function(e, d) {
+                if (e.target.closest('.btn-plus, .btn-minus')) return;
+                editNodeText(d);
+            });
+            
+            allGroups.selectAll(".btn-plus").on("click", function(e, d) {
+                e.stopPropagation();
+                addChildToNode(d.id);
+            });
+            
+            allGroups.selectAll(".btn-minus").on("click", function(e, d) {
+                e.stopPropagation();
+                deleteNode(d.id);
+            });
+            
+            allGroups.classed("selected", n => n.id === selectedNodeId);
+        }
+        
+        const dragBehavior = d3.drag()
+            .on("drag", function(event, d) {
+                d.x = event.x;
+                d.y = event.y;
+                d3.select(this).attr("transform", `translate(${d.x},${d.y})`);
+                updateLines();
+            });
+        
+        function applyDrag() {
+            nodesGroup.selectAll(".node-group").call(dragBehavior);
+        }
+        
+        function editNodeText(node) {
+            const group = nodesGroup.select(`.node-group[data-id='${node.id}']`);
+            const textEl = group.select(".node-text");
+            const rect = group.select(".node-rect");
+            
+            const { width, height } = getNodeSize(node.text);
+            
+            const foreign = group.append("foreignObject")
+                .attr("width", width)
+                .attr("height", height)
+                .attr("x", -width/2)
+                .attr("y", -height/2);
+            
+            const input = foreign.append("xhtml:input")
+                .attr("type", "text")
+                .attr("value", node.text)
+                .style("width", "100%")
+                .style("height", "100%")
+                .style("text-align", "center")
+                .style("font-size", "14px")
+                .style("font-family", "monospace")
+                .style("border", "2px solid #aaa")
+                .style("border-radius", "12px")
+                .style("background", "white")
+                .style("outline", "none");
+            
+            textEl.style("opacity", 0);
+            rect.style("stroke", "#aaa");
+            
+            input.node().focus();
+            input.node().select();
+            
+            input.on("blur", () => {
+                if (input.node().value.trim()) node.text = input.node().value;
+                textEl.text(node.text).style("opacity", 1);
+                rect.style("stroke", "");
+                foreign.remove();
+                
+                const { width: newWidth, height: newHeight } = getNodeSize(node.text);
+                rect.attr("width", newWidth).attr("height", newHeight)
+                    .attr("x", -newWidth/2).attr("y", -newHeight/2);
+                
+                const offset = 8;
+                const zone = group.select(".buttons-vertical-zone");
+                zone.attr("transform", `translate(${newWidth/2 + offset}, 0)`);
+                
+                zone.select(".btn-plus")
+                    .attr("transform", `translate(0, ${-newHeight/2 - offset})`);
+                zone.select(".btn-minus")
+                    .attr("transform", `translate(0, ${newHeight/2 + offset})`);
+                
+                updateLines();
+            });
+            input.on("keypress", (e) => { if (e.key === "Enter") input.node().blur(); });
+        }
+        
+        function render() {
+            renderNodes();
+            updateLines();
+            applyDrag();
+        }
+        
+        function addRootNode() {
+            const rect = container.getBoundingClientRect();
+            let x = rect.width / 2;
+            let y = rect.height / 2;
+            if (selectedNodeId) {
+                const active = nodes.find(n => n.id === selectedNodeId);
+                if (active) { x = active.x; y = active.y + 120; }
+            }
+            nodes.push({ id: nextId++, text: "Начало", x, y, parentId: null });
+            selectedNodeId = nodes[nodes.length-1].id;
+            render();
+        }
+        
+        function addChildToNode(parentId) {
+            const parent = nodes.find(n => n.id === parentId);
+            if (!parent) return;
+            
+            const siblings = nodes.filter(n => n.parentId === parentId);
+            const offsetY = siblings.length * 70;
+            
+            nodes.push({
+                id: nextId++,
+                text: "Начало",
+                x: parent.x + 180,
+                y: parent.y + offsetY - 35,
+                parentId: parentId
+            });
+            selectedNodeId = nodes[nodes.length-1].id;
+            render();
+        }
+        
+        function deleteNode(nodeId) {
+            if (nodes.length === 1) { alert("Нельзя удалить последний узел"); return; }
+            const toDelete = [nodeId];
+            const findChildren = (id) => {
+                nodes.filter(n => n.parentId === id).forEach(child => {
+                    toDelete.push(child.id);
+                    findChildren(child.id);
+                });
+            };
+            findChildren(nodeId);
+            nodes = nodes.filter(n => !toDelete.includes(n.id));
+            if (selectedNodeId === nodeId) selectedNodeId = nodes[0]?.id || null;
+            render();
+        }
+        
+        async function captureElement() {
+            const zones = document.querySelectorAll('.buttons-vertical-zone');
+            zones.forEach(zone => zone.style.opacity = '0');
+            const selected = nodesGroup.selectAll(".node-group.selected");
+            selected.classed("selected", false);
+            await new Promise(r => setTimeout(r, 30));
+            const canvas = await html2canvas(container, { backgroundColor: '#fafaf5', scale: 2, logging: false });
+            zones.forEach(zone => zone.style.opacity = '');
+            selected.classed("selected", true);
+            return canvas;
+        }
+        
+        async function exportAsPNG() { const c = await captureElement(); const a = document.createElement('a'); a.download = `kartoshema_${Date.now()}.png`; a.href = c.toDataURL(); a.click(); }
+        async function exportAsJPEG() { const c = await captureElement(); const a = document.createElement('a'); a.download = `kartoshema_${Date.now()}.jpg`; a.href = c.toDataURL('image/jpeg', 0.92); a.click(); }
+        async function exportAsPDF() { 
+            const c = await captureElement(); 
+            const imgData = c.toDataURL('image/jpeg', 0.92); 
+            const { jsPDF } = window.jspdf; 
+            const pdf = new jsPDF({ orientation: c.width > c.height ? 'landscape' : 'portrait', unit: 'px', format: [c.width*0.75, c.height*0.75] }); 
+            pdf.addImage(imgData, 'JPEG', 0, 0, c.width*0.75, c.height*0.75); 
+            pdf.save(`kartoshema_${Date.now()}.pdf`); 
+        }
+        
+        function importMindmap() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json';
+            input.onchange = e => {
+                const file = e.target.files[0];
+                const reader = new FileReader();
+                reader.onload = ev => {
+                    try {
+                        nodes = JSON.parse(ev.target.result);
+                        nextId = Math.max(...nodes.map(n => n.id), 100) + 1;
+                        selectedNodeId = nodes[0]?.id || null;
+                        render();
+                    } catch(err) { alert("Ошибка импорта"); }
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        }
+        
+        function resetMindmap() { if (confirm("Сбросить карту?")) { nodes = JSON.parse(JSON.stringify(initialNodes)); nextId = 2; selectedNodeId = 1; render(); } }
+        
+        document.getElementById('add-root-btn').onclick = () => addRootNode();
+        document.getElementById('png-btn').onclick = () => exportAsPNG();
+        document.getElementById('jpeg-btn').onclick = () => exportAsJPEG();
+        document.getElementById('pdf-btn').onclick = () => exportAsPDF();
+        document.getElementById('import-btn').onclick = () => importMindmap();
+        document.getElementById('reset-btn').onclick = () => resetMindmap();
+        
+        function init() { nodes = JSON.parse(JSON.stringify(initialNodes)); nextId = 2; selectedNodeId = 1; render(); }
+        init();
+    </script>
+</body>
+</html>
